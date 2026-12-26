@@ -8,9 +8,12 @@ Starred places, and any custom lists) with columns roughly:
 that DOES carry coordinates + address.
 
 This script globs an extracted Takeout folder, merges everything into one
-clean list, and (optionally) extracts coordinates from the maps URL when
-present. Cuisine / rating / opening hours are NOT in Takeout — enrich those
-at advice-time with the places_search tool.
+clean list, and extracts coordinates from the maps URL when present.
+Cuisine / rating / opening hours are NOT in Takeout — enrich those at
+advice-time with whatever Places search tool the agent has.
+
+If any input can't be read, or no places are found, it exits non-zero and
+writes nothing, so a bad export never replaces a good snapshot.
 
 Usage:
     python3 parse_takeout_maps.py <folder> [--out ~/.dining-places/saved_places.json] [--dedupe]
@@ -137,8 +140,11 @@ def merge_duplicates(places):
     return merged
 
 
-def parse_csv(path: Path):
-    """One Takeout 'Saved' list = one CSV. Filename (minus .csv) is the list name."""
+def parse_csv(path: Path, failed: list):
+    """One Takeout 'Saved' list = one CSV. Filename (minus .csv) is the list name.
+
+    An unreadable file is reported and its name appended to `failed`.
+    """
     out = []
     list_name = path.stem
     def _flat(v):
@@ -170,17 +176,22 @@ def parse_csv(path: Path):
                     "maps_url": url,
                 })
     except Exception as e:  # noqa: BLE001
-        print(f"  ! skipped {path.name}: {e}", file=sys.stderr)
+        print(f"  ! could not read {path.name}: {e}", file=sys.stderr)
+        failed.append(path.name)
     return out
 
 
-def parse_geojson(path: Path):
-    """Labelled / saved places GeoJSON FeatureCollection (carries coordinates)."""
+def parse_geojson(path: Path, failed: list):
+    """Labelled / saved places GeoJSON FeatureCollection (carries coordinates).
+
+    An unreadable file is reported and its name appended to `failed`.
+    """
     out = []
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception as e:  # noqa: BLE001
-        print(f"  ! skipped {path.name}: {e}", file=sys.stderr)
+        print(f"  ! could not read {path.name}: {e}", file=sys.stderr)
+        failed.append(path.name)
         return out
     feats = data.get("features") if isinstance(data, dict) else None
     if not feats:
@@ -212,7 +223,13 @@ def parse_geojson(path: Path):
     return out
 
 
-def gather_search_roots(path: Path, tmp: Path):
+def find_files(root: Path, *patterns):
+    """Matching files under root, minus the `._*` stubs macOS adds to zips."""
+    return sorted({f for pat in patterns for f in root.rglob(pat)
+                   if not f.name.startswith("._")})
+
+
+def gather_search_roots(path: Path, tmp: Path, failed: list):
     """Return folders to search for CSV/JSON.
 
     Accepts any of:
@@ -220,7 +237,8 @@ def gather_search_roots(path: Path, tmp: Path):
       - a folder containing one or more .zip files (My Drive/Takeout)
       - an already-extracted folder
     Every .zip found is extracted into `tmp` and included in the search roots,
-    so partial/split Takeout archives all get merged.
+    so partial/split Takeout archives all get merged. A zip that can't be
+    extracted is reported and its name appended to `failed`.
     """
     roots = []
     zips = []
@@ -228,7 +246,7 @@ def gather_search_roots(path: Path, tmp: Path):
         zips = [path]
     else:
         roots.append(path)                       # search loose files too
-        zips = sorted(path.rglob("*.zip"))
+        zips = find_files(path, "*.zip")
     for i, z in enumerate(zips):
         dest = tmp / f"zip_{i}_{z.stem}"
         dest.mkdir(parents=True, exist_ok=True)
@@ -239,7 +257,24 @@ def gather_search_roots(path: Path, tmp: Path):
             print(f"  extracted {z.name}", file=sys.stderr)
         except Exception as e:  # noqa: BLE001
             print(f"  ! could not extract {z.name}: {e}", file=sys.stderr)
+            failed.append(z.name)
     return roots
+
+
+def _place_key(place):
+    """Identity that survives a re-export: place CID, else the maps URL."""
+    url = (place.get("maps_url") or "").strip()
+    return cid_from_url(url) or url or None
+
+
+def keep_cached_coords(places, cached):
+    """Fill missing coordinates from a previous snapshot's records."""
+    known = {_place_key(c): (c["lat"], c["lng"]) for c in cached
+             if c.get("lat") is not None and c.get("lng") is not None}
+    for p in places:
+        key = _place_key(p)
+        if p["lat"] is None and key and key in known:
+            p["lat"], p["lng"] = known[key]
 
 
 def main():
@@ -261,14 +296,20 @@ def main():
         sys.exit(f"Path not found: {root}")
 
     places = []
+    failed = []
     with tempfile.TemporaryDirectory() as td:
-        search_roots = gather_search_roots(root, Path(td))
+        search_roots = gather_search_roots(root, Path(td), failed)
         for sr in search_roots:
-            for csv_path in sorted(sr.rglob("*.csv")):
-                places += parse_csv(csv_path)
-            for js in sorted(set(list(sr.rglob("*abelled*.json"))
-                                 + list(sr.rglob("*aved*laces*.json")))):
-                places += parse_geojson(js)
+            for csv_path in find_files(sr, "*.csv"):
+                places += parse_csv(csv_path, failed)
+            for js in find_files(sr, "*abelled*.json", "*aved*laces*.json"):
+                places += parse_geojson(js, failed)
+
+    if failed:
+        sys.exit(f"Nothing written: could not read {', '.join(failed)}. "
+                 "Re-download or remove the file(s), then run again.")
+    if not places:
+        sys.exit(f"Nothing written: no saved places found in {root}.")
 
     for p in places:
         p["source_lists"] = [p["source_list"]]
@@ -277,9 +318,16 @@ def main():
         places = merge_duplicates(places)
         print(f"  merged {before} records into {len(places)} places", file=sys.stderr)
 
+    out = Path(args.out).expanduser() if args.out else None
+    if out and out.exists():
+        try:
+            keep_cached_coords(places, json.loads(out.read_text(encoding="utf-8")))
+        except (OSError, ValueError, AttributeError, TypeError) as e:
+            sys.exit(f"Nothing written: could not read the existing {out} ({e}). "
+                     "Repair it, or move it away to start fresh, then run again.")
+
     blob = json.dumps(places, ensure_ascii=False, indent=2)
-    if args.out:
-        out = Path(args.out).expanduser()
+    if out:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(blob, encoding="utf-8")
         by_list: dict[str, int] = {}
