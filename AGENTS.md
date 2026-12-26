@@ -20,7 +20,7 @@ reading `SKILL.md` and following it. The `name:` / `description:` frontmatter in
   hand — the agent loads `SKILL.md` automatically when the user asks about
   eating out.
 
-- **Your agent has no skills mechanism** (Kimi CLI, many Claude Code-compatible
+- **Your agent has no skills mechanism** (many Claude Code-compatible
   clients, plain chat assistants): treat `SKILL.md` as a standing instruction
   set. When the user asks where to eat / drink, for a restaurant or bar
   recommendation, for somewhere near a location, or references their saved /
@@ -29,7 +29,7 @@ reading `SKILL.md` and following it. The `name:` / `description:` frontmatter in
 ## The one command
 
 ```bash
-python3 scripts/parse_takeout_maps.py <folder> --out ~/.dining-places/saved_places.json --dedupe
+python3 scripts/parse_takeout_maps.py <folder> --out "${DINING_PLACES_HOME:-$HOME/.dining-places}/saved_places.json" --dedupe
 ```
 
 Personal data lives in `$DINING_PLACES_HOME` (default `~/.dining-places/`),

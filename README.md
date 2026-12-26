@@ -18,7 +18,8 @@ Codex, Cursor, Gemini CLI, Kimi, GLM-based agents, or pi. See
 
 ## Why Takeout?
 
-Google has no API for personal saved places. The only export route is
+Google's Maps and Places APIs don't expose personal saved places (the Data
+Portability API does, but only for users in some regions), so this skill uses
 [Google Takeout](https://takeout.google.com/). An export contains **two**
 different structures:
 
@@ -102,7 +103,7 @@ Then restart your agent (in Claude Code, run `/skills` to confirm it loaded).
 ### Method 2 — Ask your agent to install it (no Node.js)
 
 Paste this prompt into any agent that can run `git` and read files. It does
-**not** work in the claude.ai chat UI, where skills are installed via Settings
+**not** work in the claude.ai chat UI, where you upload the skill instead
 (see Method 3).
 
 ```text
@@ -137,11 +138,12 @@ for dining recommendations and provide my Google Takeout export.
 
 **Claude (claude.ai / desktop / mobile)**
 1. Zip the `dining-places/` folder.
-2. Go to **Settings → Capabilities** and upload the zip under custom Skills.
+2. Open **Plugins** in the sidebar ([claude.ai/plugins](https://claude.ai/plugins)),
+   choose **Add → Upload plugin** and pick the zip.
 3. That's it — Claude loads it automatically when you ask about eating out.
 
-   Requires a paid plan (Pro/Max/Team/Enterprise) with **code execution** enabled.
-   Custom Skills are per-user and don't sync across surfaces.
+   Requires **code execution** to be enabled. The skill is private to your account
+   until you share it.
 
 **Claude Code / Codex / other SKILL.md-standard agents (git clone)**
 
@@ -173,16 +175,17 @@ your saved places to the area → enriches + widens → replies with a **map**, 
 
 ## How your saved places get used (the clever bit)
 
-Takeout gives your **starred** places coordinates, but your **List** places
-(*Want to go*, *To visit*, *Favourites*, custom lists) have none, so a naive
-location search silently skips them. `SKILL.md` Step 3 fixes that without any API
+Takeout gives your **starred** places coordinates, but most of your **List**
+places (*Want to go*, *To visit*, *Favourites*, custom lists) have none, so a
+naive location search silently skips them. `SKILL.md` Step 3 fixes that without any API
 key:
 
 > **pre-filter** List places by relevance → **resolve** a small set via the Places
 > tool, biased to the target area → **keep** the in-area hits → **cache** the
 > resolved coordinates back into the snapshot.
 
-Each place is looked up at most once, so the snapshot self-completes and the skill
+Each place is looked up at most once, and loading a newer export keeps the
+coordinates already found, so the snapshot self-completes and the skill
 gets **cheaper every time you use it**.
 
 ## Requirements

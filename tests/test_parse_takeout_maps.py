@@ -1,4 +1,4 @@
-"""End-to-end tests for scripts/parse_takeout_maps.py --dedupe.
+"""End-to-end tests for scripts/parse_takeout_maps.py.
 
 Stdlib only: run with `python3 -m unittest discover tests`.
 """
@@ -114,6 +114,83 @@ class OutPathTest(unittest.TestCase):
             subprocess.run([sys.executable, "-I", str(SCRIPT), str(root), "--out", str(out)],
                            check=True, capture_output=True, text=True)
             self.assertEqual([p["name"] for p in json.loads(out.read_text())], ["Bocca"])
+
+
+class ReparseTest(unittest.TestCase):
+    """Re-running with --out over an existing snapshot."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.export = Path(self._td.name) / "export"
+        self.export.mkdir()
+        self.out = Path(self._td.name) / "saved_places.json"
+        _write_csv(self.export / "Want to go.csv", [("Bocca", "", FTID_URL, "")])
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _parse(self):
+        return subprocess.run(
+            [sys.executable, "-I", str(SCRIPT), str(self.export),
+             "--out", str(self.out), "--dedupe"], capture_output=True, text=True)
+
+    def _cache_coords(self):
+        self.assertEqual(self._parse().returncode, 0)
+        places = json.loads(self.out.read_text(encoding="utf-8"))
+        places[0]["lat"], places[0]["lng"] = 51.5101, -0.1337
+        self.out.write_text(json.dumps(places), encoding="utf-8")
+
+    def _assert_refused(self):
+        before = self.out.read_bytes()
+        res = self._parse()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Nothing written", res.stderr)
+        self.assertEqual(self.out.read_bytes(), before)
+
+    def test_keeps_cached_coords(self):
+        self._cache_coords()
+        # Same place under its other URL form, plus a new place and one with no URL.
+        _write_csv(self.export / "Want to go.csv", [
+            ("Bocca", "", CID_URL, ""), ("New", "", "http://maps.google.com/?cid=7", ""),
+            ("Bocca", "no url", "", "")])
+        self.assertEqual(self._parse().returncode, 0)
+        self.assertEqual(
+            [(p["lat"], p["lng"]) for p in json.loads(self.out.read_text(encoding="utf-8"))],
+            [(51.5101, -0.1337), (None, None), (None, None)])
+
+    def test_new_export_coords_beat_cached(self):
+        self._cache_coords()
+        _write_csv(self.export / "Want to go.csv",
+                   [("Bocca", "", FTID_URL + "!3d51.6!4d-0.2", "")])
+        self.assertEqual(self._parse().returncode, 0)
+        p = json.loads(self.out.read_text(encoding="utf-8"))[0]
+        self.assertEqual((p["lat"], p["lng"]), (51.6, -0.2))
+
+    def test_unreadable_input_keeps_snapshot(self):
+        self._cache_coords()
+        for name in ("takeout-002.zip", "Saved Places.json", "To visit.csv"):
+            with self.subTest(name):
+                bad = self.export / name
+                bad.write_bytes(b"\xff\xfe not valid")
+                self._assert_refused()
+                bad.unlink()
+
+    def test_macos_metadata_files_are_ignored(self):
+        for name in ("._Want to go.csv", "._takeout-001.zip", "._Saved Places.json"):
+            (self.export / name).write_bytes(b"\x00\x05\x16\x07\xff")
+        res = self._parse()
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_empty_export_keeps_snapshot(self):
+        self._cache_coords()
+        (self.export / "Want to go.csv").unlink()
+        self._assert_refused()
+
+    def test_unreadable_snapshot_is_not_overwritten(self):
+        for text in ('[{"name": "Bocca", "lat": 51.5', '{"places": []}', "null"):
+            with self.subTest(text):
+                self.out.write_text(text, encoding="utf-8")
+                self._assert_refused()
 
 
 if __name__ == "__main__":

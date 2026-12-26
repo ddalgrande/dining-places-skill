@@ -26,9 +26,12 @@ schedule. The data arrives as one or more `.zip` archives (e.g.
 `takeout-…-001.zip`, `…-002.zip`) — the CSV/JSON files live *inside* the zips and
 the parser reads them directly (no manual unzip needed).
 
-> Reality check: Google has **no API** for personal saved places. Takeout is the
-> only route, and the saved data contains place **name + list + note + URL**, plus
-> coordinates/address **only** for individually-saved places. Cuisine, rating,
+> Reality check: Google's Maps and Places APIs don't expose personal saved
+> places. (Google's Data Portability API can export them, but only for users in
+> some regions, and this skill doesn't use it.) Takeout is the route here, and the
+> saved data contains place **name + list + note + URL**, plus address for
+> individually-saved places and coordinates for those and for any List row whose
+> URL carries them. Cuisine, rating,
 > price, and hours are added at advice-time via a Places search tool.
 
 ---
@@ -41,10 +44,10 @@ you must use both:
 | Source | What it is | Coordinates? |
 |---|---|---|
 | `Maps (your places)/Saved Places.json` | Individually saved / starred places (GeoJSON) | ✅ Yes, + address |
-| `Saved/<List name>.csv` (one CSV per List) | Lists — Favourites, **Want to go**, **To visit**, custom lists | ❌ No (Title, Note, URL, Tags only) |
+| `Saved/<List name>.csv` (one CSV per List) | Lists — Favourites, **Want to go**, **To visit**, custom lists | ⚠️ Rarely: only when the row's URL carries them (columns are Title, Note, URL, Tags) |
 
 **Critical consequence:** a neighbourhood/geo filter ("places in a given neighbourhood") only
-works on rows that have coordinates. The List CSVs usually have none, so the
+works on rows that have coordinates. List rows usually have none, so the
 large "Want to go" / "To visit" lists are **invisible to a location search**
 unless you enrich them first. For a location-scoped request:
 
@@ -98,18 +101,23 @@ session.
 1. List the `My Drive/Takeout` folder, newest first, and read each file id.
    (Newly-delivered files can lag in search; if a zip is missing, ask the user
    for its share link and read the id from `…/file/d/<id>/view`.)
-2. Download **every** zip from the newest export (there may be `-001`, `-002`, …)
-   and write each to a working folder. Keep them together.
-3. If a cached `DATA/saved_places.json` snapshot exists and no newer export
-   is present, use the snapshot (fast path).
+2. If a cached `DATA/saved_places.json` snapshot exists and no newer export
+   is present, use the snapshot and skip to Step 3 (fast path).
+3. Otherwise download **every** zip from the newest export (there may be `-001`,
+   `-002`, …) into an empty working folder. Keep them together.
 
 ### Step 2 — Parse into the knowledge base
 Point the parser at the folder of zips (it extracts each internally and merges
 them; no manual unzip, no `Saved/` folder required):
 ```bash
-python3 scripts/parse_takeout_maps.py <folder> --out "$DATA/saved_places.json" --dedupe
-# or a single archive:  python3 scripts/parse_takeout_maps.py <archive>.zip
+# <folder> may also be a single <archive>.zip
+python3 scripts/parse_takeout_maps.py <folder> \
+  --out "${DINING_PLACES_HOME:-$HOME/.dining-places}/saved_places.json" --dedupe
 ```
+If it exits with "Nothing written", the existing snapshot is untouched: fix the
+file it names (usually by downloading it again) and re-run. Meanwhile, answer from
+the existing snapshot and say that it is the older one.
+
 This merges every List CSV + the saved-places GeoJSON into one normalized list:
 `name, source_list, note, address, lat, lng, maps_url, source_lists`. Cache the result.
 `source_lists` holds every list the venue is saved in (e.g. both *Starred places*
@@ -118,9 +126,9 @@ and *Want to go*); use it, not `source_list`, for list-membership questions.
 ### Step 3 — Match the request to saved places (use BOTH sources)
 Filter the knowledge base by the location in the request (home neighbourhood, or
 the city being travelled to). Coordinate-bearing places (the starred GeoJSON)
-filter directly. **List places have no coordinates and must be enriched, or they
-are silently excluded** — this is the single most common failure mode, so do not
-skip it.
+filter directly. **Most List places have no coordinates and must be enriched,
+or they are silently excluded** — this is the single most common failure mode, so
+do not skip it.
 
 Procedure for a location-scoped request:
 1. **Geo-filter** the coord-bearing places against the target area (fast, free).
@@ -147,7 +155,7 @@ plainly and lean on Step 4.
 1. **Surface saved matches first**, enriched with current detail via the Places
    search tool (rating, cuisine, price, area, opening status, a maps link).
 2. **Infer a taste profile** from the saved set (cuisines, neighbourhoods, vibe)
-   — keep it to ~1 line.
+   — keep it short; it frames the picks rather than being the answer.
 3. **Widen with fresh recommendations** that fit that profile, found via Places /
    web search (recent, well-reviewed), excluding anything already saved.
 4. **Always label provenance**: ⭐ Saved vs ✨ New.
@@ -170,7 +178,7 @@ Adapt the body to the ask:
 | "where should I eat near X" | bottom line + short ranked list, ⭐/✨ tags, map, table, booking links |
 | "compare these / shortlist" | comparison table (+ map) |
 | "plan an evening / area crawl / trip" | a map in itinerary mode |
-| quick single ask | 2–3 sentences, one clear pick + a backup |
+| quick single ask | a short conversational answer: one clear pick and a backup |
 
 ---
 
@@ -203,5 +211,5 @@ file's shape with dummy data.
 | Flag | Description |
 |---|---|
 | `folder` (positional) | A Takeout `.zip`, a folder of zips, or an extracted folder; searched recursively, zips auto-extracted |
-| `--out PATH` | Write normalized JSON (else stdout), creating parent folders and expanding `~`; prints a per-list count summary |
+| `--out PATH` | Write normalized JSON (else stdout), creating parent folders and expanding `~`; keeps coordinates already cached in an existing file at PATH; prints a per-list count summary. Exits non-zero and writes nothing if any input is unreadable or no places are found |
 | `--dedupe` | Merge records of the same venue — same Google place ID, same maps URL, or same name within 50 m. Keeps every list in `source_lists`, the first coordinates/address found, and all distinct notes. Same-name venues in different places stay separate. |
