@@ -206,4 +206,4 @@ The `*.example` files show the shape with dummy data.
 
 ## License
 
-[MIT](LICENSE) — see `LICENSE`. Replace the placeholder name/year before publishing.
+[MIT](LICENSE) — see `LICENSE`.
